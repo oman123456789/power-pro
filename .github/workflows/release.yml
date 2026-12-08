@@ -1,0 +1,132 @@
+# نشر إصدار جديد من «قارئ النصوص»: Actions ← «نشر إصدار» ← Run workflow.
+# يبني APK موقّعًا من main، ويتحقق قبل النشر من أن:
+#   ١) versionCode أعلى من آخر إصدار منشور، وversionName جديد؛
+#   ٢) الملف يحمل نفس الرقمين المكتوبين في الكود؛
+#   ٣) الملف موقّع بنفس مفتاح الإصدار السابق (وإلا لن يقبله أندرويد تحديثًا)؛
+# ثم ينشره في «Releases» في هذا المستودع نفسه.
+#
+# الأسرار المطلوبة (Settings ← Secrets and variables ← Actions)، وهي نفس أسرار تطبيق الصلاة:
+#   KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD
+name: نشر إصدار
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "ما الجديد"
+        required: true
+        type: string
+
+concurrency: release
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: التأكد من الأسرار
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          miss=""
+          [ -n "$KS_B64" ] || miss="$miss KEYSTORE_BASE64"
+          [ -n "$KS_PASS" ] || miss="$miss KEYSTORE_PASSWORD"
+          [ -n "$KEY_ALIAS" ] || miss="$miss KEY_ALIAS"
+          [ -n "$KEY_PASS" ] || miss="$miss KEY_PASSWORD"
+          if [ -n "$miss" ]; then
+            echo "::error::أسرار ناقصة:$miss — أضفها في Settings ← Secrets and variables ← Actions."; exit 1
+          fi
+
+      - name: قراءة رقم الإصدار من الكود
+        id: ver
+        run: |
+          NAME=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          CODE=$(grep -oP 'versionCode\s*=\s*\K[0-9]+' app/build.gradle.kts)
+          test -n "$NAME" && test -n "$CODE"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: أدوات أندرويد
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          echo "$BT" >> "$GITHUB_PATH"
+
+      - name: التحقق من الإصدار المنشور حاليًا
+        run: |
+          set -e
+          if gh release view "v${{ steps.ver.outputs.name }}" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::الوسم v${{ steps.ver.outputs.name }} منشور من قبل. ارفع versionName في app/build.gradle.kts."; exit 1
+          fi
+          mkdir -p prev
+          if gh release download -R "$GITHUB_REPOSITORY" -p '*.apk' -D prev 2>/dev/null; then
+            PREV=$(ls prev/*.apk | head -1)
+            PCODE=$(aapt dump badging "$PREV" | grep -oP "versionCode='\K[0-9]+")
+            if [ "${{ steps.ver.outputs.code }}" -le "$PCODE" ]; then
+              echo "::error::versionCode (${{ steps.ver.outputs.code }}) ليس أعلى من المنشور ($PCODE)."; exit 1
+            fi
+            apksigner verify --print-certs "$PREV" | grep 'SHA-256' | head -1 > prev/cert.txt
+          else
+            echo "لا يوجد إصدار منشور سابق."
+          fi
+
+      - name: مفتاح التوقيع
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          printf '%s' "$KS_B64" | base64 -d > release.jks
+          printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$KS_PASS" "$KEY_ALIAS" "$KEY_PASS" > keystore.properties
+
+      - name: البناء
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+
+      - name: فحص الملف المبني
+        id: apk
+        run: |
+          set -e
+          APK=app/build/outputs/apk/release/app-release.apk
+          test -f "$APK"
+          CODE=$(aapt dump badging "$APK" | grep -oP "versionCode='\K[0-9]+")
+          NAME=$(aapt dump badging "$APK" | grep -oP "versionName='\K[^']+")
+          [ "$CODE" = "${{ steps.ver.outputs.code }}" ] || { echo "::error::versionCode في الملف لا يطابق الكود"; exit 1; }
+          [ "$NAME" = "${{ steps.ver.outputs.name }}" ] || { echo "::error::versionName في الملف لا يطابق الكود"; exit 1; }
+          apksigner verify --print-certs "$APK" | grep 'SHA-256' | head -1 > cert.txt
+          if [ -f prev/cert.txt ] && ! cmp -s cert.txt prev/cert.txt; then
+            echo "::error::الملف موقّع بمفتاح غير مفتاح الإصدار السابق."; exit 1
+          fi
+          OUT="QariAlNusus-${{ steps.ver.outputs.name }}.apk"
+          cp "$APK" "$OUT"
+          echo "file=$OUT" >> "$GITHUB_OUTPUT"
+
+      - name: النشر
+        env:
+          NOTES: ${{ inputs.notes }}
+        run: |
+          printf '%s\n' "$NOTES" > notes.txt
+          gh release create "v${{ steps.ver.outputs.name }}" "${{ steps.apk.outputs.file }}" \
+            -R "$GITHUB_REPOSITORY" --title "${{ steps.ver.outputs.name }}" --notes-file notes.txt --latest
+
+      - name: تنظيف
+        if: always()
+        run: rm -f release.jks keystore.properties

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- صفحة بأسطر، وعدسة ذهبية -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#FFF6F4EE" android:pathData="M36,30h28l10,10v38a2,2 0,0 1,-2 2H36a2,2 0,0 1,-2 -2V32a2,2 0,0 1,2 -2z" />
+    <path android:fillColor="#FF9AA6A2" android:pathData="M42,46h24v3H42zM42,54h24v3H42zM48,62h18v3H48z" />
+    <path android:strokeColor="#FFE9B865" android:strokeWidth="5" android:fillColor="#00000000" android:pathData="M66,70m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0" />
+    <path android:strokeColor="#FFE9B865" android:strokeWidth="5" android:strokeLineCap="round" android:pathData="M73,77l7,7" />
+</vector>

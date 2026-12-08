@@ -14,7 +14,10 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.exifinterface.media.ExifInterface
+import androidx.work.Constraints
 import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy.KEEP
+import androidx.work.ExistingWorkPolicy.REPLACE
 import androidx.work.ExistingWorkPolicy
 import androidx.work.ForegroundInfo
 import androidx.work.OneTimeWorkRequestBuilder
@@ -24,9 +27,12 @@ import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.Normalizer
+import kotlin.coroutines.coroutineContext
 
 /** إدخال الملفات: الصور تُنسخ (مصحّحة الاتجاه ومصغّرة إلى حدّ معقول)، وPDF يُنسخ وتُعدّ صفحاته. */
 object Importer {
@@ -207,6 +213,7 @@ class ExtractWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             runCatching { setForeground(info(ctx, done, all)) }
             Extract.page(ctx, Store.get(doc.id) ?: continue, i)
         }
+        Refine.start(ctx)
         return Result.success()
     }
 
@@ -224,5 +231,122 @@ class ExtractWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             .build()
         return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(71, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         else ForegroundInfo(71, n)
+    }
+}
+
+
+/** إعدادات القراءة الدقيقة. */
+object Settings {
+    private fun p(ctx: Context) = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    fun accurate(ctx: Context) = p(ctx).getBoolean("accurate", true)
+    fun setAccurate(ctx: Context, v: Boolean) { p(ctx).edit().putBoolean("accurate", v).apply(); Refine.start(ctx, restart = true) }
+    fun chargingOnly(ctx: Context) = p(ctx).getBoolean("charging_only", false)
+    fun setChargingOnly(ctx: Context, v: Boolean) { p(ctx).edit().putBoolean("charging_only", v).apply(); Refine.start(ctx, restart = true) }
+}
+
+/**
+ * المرحلة الثانية: بعد القراءة السريعة يمرّ نموذج Qari على الصفحات في الخلفية ويستبدل نصها بالأدق.
+ * لا يمسّ صفحة صححها المستخدم بيده، ويرتاح إن سخن الهاتف، ويمكن قصره على وقت الشحن.
+ */
+object Refine {
+    fun start(ctx: Context, restart: Boolean = false) {
+        if (!Settings.accurate(ctx) || !QariModel.ready(ctx)) { if (restart) WorkManager.getInstance(ctx).cancelUniqueWork("refine"); return }
+        val req = OneTimeWorkRequestBuilder<RefineWorker>()
+            .setConstraints(Constraints.Builder().setRequiresCharging(Settings.chargingOnly(ctx)).build())
+            .build()
+        WorkManager.getInstance(ctx).enqueueUniqueWork("refine", if (restart) REPLACE else KEEP, req)
+    }
+
+    /** يقرأ صفحة واحدة بالنموذج الدقيق (يُستعمل أيضًا لزر «اقرأ بدقة» في صفحة النتيجة). */
+    suspend fun page(ctx: Context, id: String, i: Int) {
+        val d = Store.get(id) ?: return
+        val p = d.pages.getOrNull(i) ?: return
+        val f = File(Store.dir(ctx, id), p.image ?: return)
+        val bmp = withContext(Dispatchers.IO) { BitmapFactory.decodeFile(f.absolutePath) } ?: return
+        val r = try { QariEngine.recognize(ctx, bmp) } finally { bmp.recycle() }
+        val text = Learn.apply(ctx, r.text)
+        if (text.isBlank()) return
+        Store.updatePage(ctx, id, i) { if (it.edited) it else it.copy(text = text, accurate = true, suspects = emptyList()) }
+    }
+}
+
+class RefineWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        Store.load(ctx)
+        coroutineContext[Job]?.invokeOnCompletion { if (it != null) QariEngine.cancel() }
+        val pm = ctx.getSystemService(android.os.PowerManager::class.java)
+        try {
+            while (Settings.accurate(ctx) && QariModel.ready(ctx)) {
+                val (doc, i) = Store.nextRefine() ?: break
+                runCatching { setForeground(info(ctx, doc)) }
+                // الهاتف ساخن: راحة قبل الصفحة التالية
+                if (Build.VERSION.SDK_INT >= 29) {
+                    while (pm.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE) delay(60_000)
+                    if (pm.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_MODERATE) delay(15_000)
+                }
+                try { Refine.page(ctx, doc.id, i) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                    // صفحة تعذّرت قراءتها بدقة: يبقى نصها السريع، وتُعلَّم حتى لا تتكرر المحاولة بلا نهاية
+                    Store.updatePage(ctx, doc.id, i) { it.copy(edited = it.edited, accurate = false, error = "القراءة الدقيقة: ${e.message}", source = it.source) }
+                    break
+                }
+            }
+        } finally {
+            QariEngine.release()
+        }
+        return Result.success()
+    }
+
+    override suspend fun getForegroundInfo(): ForegroundInfo = info(applicationContext, null)
+
+    private fun info(ctx: Context, d: Doc?): ForegroundInfo {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("refine", "القراءة الدقيقة", NotificationManager.IMPORTANCE_LOW))
+        val n = NotificationCompat.Builder(ctx, "refine")
+            .setSmallIcon(android.R.drawable.ic_menu_search)
+            .setContentTitle("القراءة الدقيقة")
+            .setContentText(d?.let { "${it.name}: ${it.refined} من ${it.pages.size}" } ?: "")
+            .setProgress(d?.pages?.size ?: 0, d?.refined ?: 0, d == null)
+            .setOngoing(true).setSilent(true)
+            .build()
+        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(72, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else ForegroundInfo(72, n)
+    }
+}
+
+/** تنزيل نموذج القراءة الدقيقة (٢٫٣ غيغابايت) في الخلفية بإشعار، ويستأنف إن انقطع. */
+class ModelWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    companion object {
+        fun start(ctx: Context) = WorkManager.getInstance(ctx).enqueueUniqueWork(
+            "model", KEEP,
+            OneTimeWorkRequestBuilder<ModelWorker>().setConstraints(
+                Constraints.Builder().setRequiredNetworkType(androidx.work.NetworkType.CONNECTED).build(),
+            ).build(),
+        )
+    }
+
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        runCatching { setForeground(info(ctx)) }
+        return try {
+            QariModel.download(ctx)
+            Refine.start(ctx)
+            Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            Result.retry()
+        }
+    }
+
+    override suspend fun getForegroundInfo(): ForegroundInfo = info(applicationContext)
+
+    private fun info(ctx: Context): ForegroundInfo {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel("model", "تنزيل النموذج", NotificationManager.IMPORTANCE_LOW))
+        val n = NotificationCompat.Builder(ctx, "model")
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("تنزيل نموذج القراءة الدقيقة")
+            .setProgress(100, ((QariModel.progress.value ?: 0f) * 100).toInt(), QariModel.progress.value == null)
+            .setOngoing(true).setSilent(true)
+            .build()
+        return if (Build.VERSION.SDK_INT >= 29) ForegroundInfo(73, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else ForegroundInfo(73, n)
     }
 }

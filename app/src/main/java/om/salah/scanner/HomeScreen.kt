@@ -26,6 +26,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Switch
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -65,20 +69,7 @@ fun HomeScreen(go: (Screen) -> Unit) {
             Text("استخراج النص العربي من الصور وملفات PDF", color = Muted, fontSize = 13.sp)
         }
 
-        // المحرك: في الجهاز الآن، والسحابي (الأدق) بعد اختيار الخدمة
-        Row(
-            Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Tint).padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Box(Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(11.dp))
-                .clickable { Toast.makeText(ctx, "المحرك السحابي يُضاف بعد اختيار الخدمة", Toast.LENGTH_SHORT).show() },
-                contentAlignment = Alignment.Center) {
-                Text("دقة عالية جدًا · قريبًا", color = Muted, fontSize = 13.sp)
-            }
-            Box(Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(11.dp)).background(Ink), contentAlignment = Alignment.Center) {
-                Text("في الجهاز · بدون إنترنت", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-            }
-        }
+        AccurateCard()
 
         if (model == null || model!! < 1f) ModelCard(model)
 
@@ -111,6 +102,50 @@ fun HomeScreen(go: (Screen) -> Unit) {
         LazyColumn(Modifier.weight(1f).padding(horizontal = 20.dp)) {
             items(docs, key = { it.id }) { d -> DocRow(d) { go(if (d.finished) Screen.Result(d.id) else Screen.Queue) } }
             item { Spacer(Modifier.height(16.dp)) }
+        }
+    }
+}
+
+/** القراءة الدقيقة (نموذج Qari في الجهاز): تنزيل مرة واحدة، ثم تشغيل وإعدادات. */
+@Composable
+private fun AccurateCard() {
+    val ctx = LocalContext.current
+    val p by QariModel.progress.collectAsState()
+    val err by QariModel.error.collectAsState()
+    var on by remember { mutableStateOf(Settings.accurate(ctx)) }
+    var charging by remember { mutableStateOf(Settings.chargingOnly(ctx)) }
+    Column(
+        Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp).fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White)
+            .border(1.dp, Line, RoundedCornerShape(18.dp)).padding(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("القراءة الدقيقة", color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    when {
+                        p == 1f -> "تعيد قراءة الصفحات في الخلفية بدقة عالية وبالتشكيل، دقيقة تقريبًا للصفحة"
+                        p != null -> "يُنزَّل النموذج… ${ar(((p ?: 0f) * 100).toInt())}٪ من ٢٫٣ غيغابايت"
+                        else -> "نموذج عربي متخصص يعمل في الجهاز بلا إنترنت. يُنزَّل مرة واحدة (٢٫٣ غيغابايت)."
+                    },
+                    color = Muted, fontSize = 12.sp, lineHeight = 18.sp,
+                )
+            }
+            if (p == 1f) Switch(on, { on = it; Settings.setAccurate(ctx, it) })
+        }
+        when {
+            p == 1f -> Row(Modifier.padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("أثناء الشحن فقط", color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                Switch(charging, { charging = it; Settings.setChargingOnly(ctx, it) }, enabled = on)
+            }
+            p != null -> LinearProgressIndicator(progress = { p ?: 0f }, color = GoldDeep, trackColor = Tint,
+                modifier = Modifier.padding(top = 10.dp).fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)))
+            else -> {
+                err?.let { Text("تعذّر التنزيل: $it", color = Color(0xFFB4442E), fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)) }
+                Text("نزّل النموذج", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(top = 10.dp).clip(RoundedCornerShape(10.dp)).background(Ink)
+                        .clickable { ModelWorker.start(ctx) }.padding(horizontal = 14.dp, vertical = 8.dp))
+                Text("يُفضّل على واي فاي. يكمل في الخلفية ويستأنف إن انقطع.", color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
+            }
         }
     }
 }
@@ -167,7 +202,8 @@ fun DocRow(d: Doc, onClick: () -> Unit) {
             Text(d.name, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             val when_ = SimpleDateFormat("d MMM", Locale("ar")).format(Date(d.created))
             Text(
-                "${d.pages.size} صفحة · " + (if (d.finished) when_ else "${d.done} من ${d.pages.size}"),
+                "${ar(d.pages.size)} صفحة · " + (if (d.finished) when_ else "${ar(d.done)} من ${ar(d.pages.size)}") +
+                    (if (d.refined > 0 || d.refinable > 0) " · دقيقة ${ar(d.refined)}/${ar(d.refined + d.refinable)}" else ""),
                 color = Muted, fontSize = 12.sp,
             )
         }

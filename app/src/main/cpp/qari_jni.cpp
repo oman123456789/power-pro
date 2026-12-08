@@ -114,12 +114,13 @@ Java_om_salah_scanner_QariNative_read(JNIEnv * env, jobject, jlong h, jbyteArray
     mtmd_input_chunks_free(chunks);
     if (rc != 0) { LOG("eval failed %d", rc); return nullptr; }
 
+    const llama_vocab * vocab = llama_model_get_vocab(e->model);
     auto sp = llama_sampler_chain_default_params();
     llama_sampler * smpl = llama_sampler_chain_init(sp);
-    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(64, 1.05f, 0.0f, 0.0f));
+    // أفضل ٤٠ أولًا (عقوبة التكرار على المعجم كله بطيئة)، ثم عقوبة خفيفة، ثم الأرجح
+    llama_sampler_chain_add(smpl, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f));
     llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
-
-    const llama_vocab * vocab = llama_model_get_vocab(e->model);
     llama_batch_ext * batch = llama_batch_ext_init(e->ctx);
     std::string out;
     char piece[256];

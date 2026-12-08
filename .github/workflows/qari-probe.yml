@@ -1,0 +1,44 @@
+name: تجربة نموذج قارئ (مؤقت)
+on:
+  push:
+    branches: [qari-probe]
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: الأدوات
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq pango1.0-tools fonts-noto-core fonts-hosny-amiri >/dev/null 2>&1 || sudo apt-get install -y -qq pango1.0-tools fonts-noto-core
+      - name: llama.cpp (مثبّت على إيداع)
+        run: |
+          SHA=0a59041a37667478c8dd35f5b37ed264455372ef
+          curl -sL -o llama.tar.gz https://github.com/ggml-org/llama.cpp/archive/$SHA.tar.gz
+          echo "tarball sha256: $(sha256sum llama.tar.gz | cut -d' ' -f1)"
+          mkdir llama && tar xzf llama.tar.gz -C llama --strip-components=1
+          cmake -S llama -B build -DCMAKE_BUILD_TYPE=Release -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_OPENSSL=OFF >/dev/null
+          cmake --build build -j4 --target llama-mtmd-cli 2>&1 | tail -3
+          ls build/bin
+      - name: النموذج
+        run: |
+          B=https://huggingface.co/mradermacher/Qari-OCR-0.2.2.1-VL-2B-Instruct-merged-GGUF/resolve/main
+          for f in Qari-OCR-0.2.2.1-VL-2B-Instruct-merged.Q8_0.gguf Qari-OCR-0.2.2.1-VL-2B-Instruct-merged.mmproj-Q8_0.gguf; do
+            curl -sL -o $f "$B/$f"
+            echo "$f $(stat -c%s $f) $(sha256sum $f | cut -d' ' -f1)"
+          done
+      - name: صفحة تجربة
+        run: |
+          printf '%s\n' "الفصل الأول: في فضل العلم" "قال أهل العلم إن طلب العلم من أفضل الأعمال، وإن المداومة عليه" "تورث صاحبها بصيرةً في أمره، وسكينةً في قلبه، ونورًا في طريقه." "وَمَنْ سَلَكَ طَرِيقًا يَلْتَمِسُ فِيهِ عِلْمًا سَهَّلَ اللَّهُ لَهُ بِهِ طَرِيقًا إِلَى الْجَنَّةِ." "والكتب ثلاثة أقسام: مطبوع، ومخطوط، ومصوَّر عن المخطوط." > t.txt
+          pango-view --font="Amiri 26" --rtl --width=1100 --margin=60 -q -o page.png t.txt || pango-view --font="Noto Naskh Arabic 26" --rtl --width=1100 --margin=60 -q -o page.png t.txt
+          file page.png
+      - name: القراءة
+        run: |
+          P="Below is the image of one page of a document, as well as some raw textual content that was previously extracted for it. Just return the plain text representation of this document as if you were reading it naturally. Do not hallucinate."
+          /usr/bin/time -v ./build/bin/llama-mtmd-cli -m Qari-OCR-0.2.2.1-VL-2B-Instruct-merged.Q8_0.gguf --mmproj Qari-OCR-0.2.2.1-VL-2B-Instruct-merged.mmproj-Q8_0.gguf \
+            --image page.png -p "$P" --temp 0 -n 800 -t 4 2> err.txt > out.txt; echo "exit $?"
+          echo "===== OUTPUT"; cat out.txt
+          echo "===== TAIL"; grep -iE "image|encod|eval time|prompt eval|load time|total time|Maximum resident|Elapsed|error" err.txt | tail -25
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: probe, path: "page.png\nout.txt\nerr.txt" }

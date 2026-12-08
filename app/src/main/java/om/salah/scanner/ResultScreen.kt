@@ -129,6 +129,8 @@ fun ResultScreen(id: String, back: () -> Unit) {
                         Text(highlight(page.text, page.suspects), fontFamily = FontFamily.Serif, fontSize = 19.sp, lineHeight = 36.sp, color = Color(0xFF1B2B27))
                     }
                     if (page.source == Source.PdfText) Note("نُقل من طبقة النص في الملف مباشرة، دون تعرّف ضوئي.")
+                    else if (page.accurate) Note("قراءة دقيقة ✓")
+                    else if (page.needsRefine && QariModel.ready(ctx) && Settings.accurate(ctx)) Note("قراءة سريعة · تنتظر القراءة الدقيقة في الخلفية")
                     else if (page.suspects.isNotEmpty()) Note("${ar(page.suspects.size)} كلمة تحتاج مراجعة (مظلّلة). صححها بـ«تحرير»، ويتعلّم التطبيق تصحيحك.")
                 }
             }
@@ -140,7 +142,7 @@ fun ResultScreen(id: String, back: () -> Unit) {
                     val old = page?.text.orEmpty()
                     Learn.learn(ctx, old, draft)
                     val newText = draft
-                    scope.launch { Store.updatePage(ctx, doc.id, index) { it.copy(text = newText, suspects = it.suspects.filter { s -> s in newText }) } }
+                    scope.launch { Store.updatePage(ctx, doc.id, index) { it.copy(text = newText, edited = true, suspects = it.suspects.filter { s -> s in newText }) } }
                     editing = false
                     Toast.makeText(ctx, "حُفظ، وتعلّم التطبيق تصحيحاتك", Toast.LENGTH_SHORT).show()
                 })
@@ -153,6 +155,13 @@ fun ResultScreen(id: String, back: () -> Unit) {
                 add(Action("PDF") { scope.launch { val f = withContext(Dispatchers.IO) { Export.pdf(ctx, doc) }; Export.shareFile(ctx, f, "application/pdf") } })
                 add(Action("تحرير") { if (page?.state == PageState.Done) { draft = page.text; editing = true; if (tab == Tab.Image) tab = Tab.Text } })
                 add(Action("نسخ الصفحة") { page?.let { Export.copy(ctx, it.text); Toast.makeText(ctx, "نُسخت الصفحة", Toast.LENGTH_SHORT).show() } })
+                if (page?.source == Source.Ocr && QariModel.ready(ctx)) add(Action("قراءة دقيقة") {
+                    scope.launch {
+                        Store.updatePage(ctx, doc.id, index) { it.copy(accurate = false, edited = false) }
+                        Refine.start(ctx)
+                        Toast.makeText(ctx, "تُقرأ بدقة في الخلفية", Toast.LENGTH_SHORT).show()
+                    }
+                })
                 add(Action("إعادة الصفحة") {
                     scope.launch {
                         Store.updatePage(ctx, doc.id, index) { it.copy(state = PageState.Pending) }

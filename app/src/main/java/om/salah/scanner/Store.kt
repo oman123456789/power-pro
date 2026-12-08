@@ -27,7 +27,13 @@ data class Page(
     val text: String = "",
     val suspects: List<String> = emptyList(),
     val error: String? = null,
+    /** النص من «القراءة الدقيقة» (نموذج Qari). */
+    val accurate: Boolean = false,
+    /** صححه المستخدم بيده: لا تستبدله القراءة الدقيقة. */
+    val edited: Boolean = false,
 )
+
+val Page.needsRefine get() = state == PageState.Done && source == Source.Ocr && !accurate && !edited
 
 data class Doc(
     val id: String,
@@ -38,6 +44,9 @@ data class Doc(
 ) {
     val done get() = pages.count { it.state == PageState.Done || it.state == PageState.Failed }
     val finished get() = done == pages.size
+    /** صفحات تنتظر القراءة الدقيقة. */
+    val refinable get() = pages.count { it.needsRefine }
+    val refined get() = pages.count { it.accurate }
     fun fullText() = pages.filter { it.state == PageState.Done }.joinToString("\n\n") { it.text.trim() }
 }
 
@@ -91,6 +100,15 @@ object Store {
         File(root(ctx), id).deleteRecursively()
     }
 
+    /** أول صفحة تنتظر القراءة الدقيقة. */
+    fun nextRefine(): Pair<Doc, Int>? {
+        for (d in _docs.value.sortedBy { it.created }) {
+            val i = d.pages.indexOfFirst { it.needsRefine }
+            if (i >= 0) return d to i
+        }
+        return null
+    }
+
     /** أول صفحة تنتظر الاستخراج، بترتيب المستندات من الأقدم. */
     fun nextPending(): Pair<Doc, Int>? {
         for (d in _docs.value.sortedBy { it.created }) {
@@ -112,7 +130,7 @@ object Store {
             d.pages.forEach { p ->
                 a.put(JSONObject().put("image", p.image).put("pdfPage", p.pdfPage).put("state", p.state.name)
                     .put("source", p.source.name).put("text", p.text).put("error", p.error)
-                    .put("suspects", JSONArray(p.suspects)))
+                    .put("suspects", JSONArray(p.suspects)).put("accurate", p.accurate).put("edited", p.edited))
             }
         })
 
@@ -129,6 +147,8 @@ object Store {
                 text = p.optString("text"),
                 suspects = (0 until s.length()).map { s.getString(it) },
                 error = p.optString("error").takeIf { it.isNotEmpty() && it != "null" },
+                accurate = p.optBoolean("accurate"),
+                edited = p.optBoolean("edited"),
             )
         }
         return Doc(o.getString("id"), o.getString("name"), o.getLong("created"),

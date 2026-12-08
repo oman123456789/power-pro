@@ -22,8 +22,25 @@ android {
         applicationId = "om.salah.scanner"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0-beta"
+        versionCode = 2
+        versionName = "0.2.0-beta"
+
+        // المحرك الدقيق (llama.cpp) لمعالجات 64-bit فقط
+        ndk { abiFilters += listOf("arm64-v8a") }
+        externalNativeBuild {
+            cmake {
+                arguments += listOf("-DCMAKE_BUILD_TYPE=Release", "-DANDROID_STL=c++_shared")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake { path("src/main/cpp/CMakeLists.txt") }
+    }
+
+    // مكتبات المحرك تُحمَّل بمسارها وقت التشغيل، فلا بد أن تُستخرج من الحزمة
+    packaging {
+        jniLibs { useLegacyPackaging = true }
     }
 
     signingConfigs {

@@ -63,6 +63,9 @@ fun QueueScreen(go: (Screen) -> Unit) {
             }
             LinearProgressIndicator(progress = { pct }, color = Gold, trackColor = Color.White.copy(alpha = .14f),
                 modifier = Modifier.padding(top = 10.dp).fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)))
+            val acc = shown.sumOf { it.refined }; val accAll = acc + shown.sumOf { it.refinable }
+            if (accAll > 0) Text("القراءة الدقيقة: ${ar(acc)} من ${ar(accAll)} صفحة" + if (Settings.chargingOnly(androidx.compose.ui.platform.LocalContext.current)) " · أثناء الشحن" else "",
+                color = Gold, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
             Text(
                 when {
                     model != null && model!! < 1f -> "يُنزَّل محرك العربية أولًا (${ar((model!! * 100).toInt())}٪)…"

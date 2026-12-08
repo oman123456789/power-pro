@@ -23,6 +23,8 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon :app:assembleRelease
+      - name: مكتبات المحرك في الحزمة
+        run: unzip -l app/build/outputs/apk/release/*.apk | grep -E "lib/.*\.so" | awk '{print $1, $4}'
       - uses: actions/upload-artifact@v4
         with:
           name: qari-apk-test
